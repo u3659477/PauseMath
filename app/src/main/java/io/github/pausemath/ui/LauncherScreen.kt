@@ -159,7 +159,6 @@ fun ShuffledLauncherScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            // Top bar: clock + actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -219,7 +218,6 @@ fun ShuffledLauncherScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Shuffled monitored zone
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -320,7 +318,6 @@ fun ShuffledLauncherScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Fixed Essential Dock (never shuffled, always full color)
             if (essentialApps.isNotEmpty()) {
                 Text(
                     text = "固定刚需区（永不打乱）",
@@ -367,7 +364,6 @@ fun ShuffledLauncherScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // All Apps Drawer trigger
             OutlinedButton(
                 onClick = {
                     searchQuery = ""

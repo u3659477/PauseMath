@@ -4,15 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Left pause bar -->
     <path
         android:fillColor="#4DD0E1"
         android:pathData="M34,32 h11 a3,3 0 0 1 3,3 v38 a3,3 0 0 1 -3,3 h-11 a3,3 0 0 1 -3,-3 v-38 a3,3 0 0 1 3,-3 z" />
-    <!-- Right multiply/math X mark -->
     <path
         android:fillColor="#FFB74D"
         android:pathData="M61,38 L67,32 L74,39 L81,32 L87,38 L80,45 L87,52 L81,58 L74,51 L67,58 L61,52 L68,45 Z" />
-    <!-- Bottom accent bar -->
     <path
         android:fillColor="#80CBC4"
         android:pathData="M62,67 h24 a3,3 0 0 1 3,3 v3 a3,3 0 0 1 -3,3 h-24 a3,3 0 0 1 -3,-3 v-3 a3,3 0 0 1 3,-3 z" />

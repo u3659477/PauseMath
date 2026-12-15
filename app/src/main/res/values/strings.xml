@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">算了再刷</string>
     <string name="accessibility_service_label">算了再刷 · 防沉迷守护</string>
-    <string name="accessibility_service_description">仅用于检测你打开黑名单应用的时间点，以便弹出“自选时长契约”与“超时数学题”。本应用零网络权限，纯离线运行，绝不收集任何隐私数据。</string>
+    <string name="accessibility_service_description">仅用于检测你打开黑名单应用的时间点，以便弹出“自选时长契约”与“清醒挑战”。本应用零网络权限，纯离线运行，绝不收集任何隐私数据。</string>
 </resources>

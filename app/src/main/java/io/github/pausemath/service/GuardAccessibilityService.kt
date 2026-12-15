@@ -13,11 +13,14 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import io.github.pausemath.data.AppInfoHelper
+import io.github.pausemath.data.ChallengeMode
 import io.github.pausemath.data.PrefsManager
+import io.github.pausemath.data.StatsManager
 import io.github.pausemath.engine.EntryDecision
 import io.github.pausemath.engine.GuardStateManager
 import io.github.pausemath.engine.MathGenerator
 import io.github.pausemath.engine.TickResult
+import kotlin.random.Random
 
 class GuardAccessibilityService : AccessibilityService() {
 
@@ -59,11 +62,12 @@ class GuardAccessibilityService : AccessibilityService() {
                 }
                 is TickResult.TimedOut -> {
                     overlayController.hideWarningPill()
-                    showMathGate(
+                    showChallengeGate(
                         pkg = pkg,
                         level = result.nextLevel,
                         title = "约定的 ${result.chosenMinutes} 分钟已到",
-                        subtitle = "还想继续刷？先算对下面这道题"
+                        subtitle = "已触发全戒断区共享冷却，还想续刷请先通过挑战",
+                        customRewardMinutes = null
                     )
                 }
             }
@@ -79,7 +83,6 @@ class GuardAccessibilityService : AccessibilityService() {
                     overlayTargetPkg = null
                 }
                 Intent.ACTION_USER_PRESENT -> {
-                    // Every phone unlock triggers a new shuffle order for the anti-muscle-memory launcher
                     PrefsManager.bumpShuffleSeed(this@GuardAccessibilityService)
                 }
             }
@@ -129,7 +132,6 @@ class GuardAccessibilityService : AccessibilityService() {
             ?: event.packageName?.toString()
             ?: return
 
-        // Ignore self, SystemUI transient shades/volume bars, and keyboards (IMEs)
         if (rawPkg == packageName) return
         if (rawPkg == "com.android.systemui") return
         if (imePackages.contains(rawPkg)) return
@@ -148,7 +150,6 @@ class GuardAccessibilityService : AccessibilityService() {
         if (monitored.contains(rawPkg)) {
             handleMonitoredForeground(rawPkg)
         } else {
-            // Switched away to another app (Home, WeChat, Calculator, etc.)
             if (activeMonitoredPkg != null || overlayController.isMainOverlayShowing) {
                 stopTickingAndPause()
                 overlayController.dismissAll()
@@ -158,11 +159,9 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     private fun handleMonitoredForeground(pkg: String) {
-        // Already actively running and ticking for this exact app
         if (activeMonitoredPkg == pkg && !overlayController.isMainOverlayShowing) {
             return
         }
-        // Overlay is already blocking this exact app
         if (overlayTargetPkg == pkg && overlayController.isMainOverlayShowing) {
             return
         }
@@ -170,7 +169,9 @@ class GuardAccessibilityService : AccessibilityService() {
         stopTickingAndPause()
 
         val cooldownMins = PrefsManager.getCooldownMinutes(this)
-        when (val decision = GuardStateManager.onAppEntered(pkg, cooldownMins)) {
+        val lateNight = PrefsManager.isLateNightHardcoreNow(this)
+
+        when (val decision = GuardStateManager.onAppEntered(pkg, cooldownMins, lateNight)) {
             is EntryDecision.AllowContinue -> {
                 overlayController.dismissMainOverlay()
                 overlayTargetPkg = null
@@ -179,23 +180,34 @@ class GuardAccessibilityService : AccessibilityService() {
             is EntryDecision.AskContract -> {
                 showContractGate(pkg)
             }
-            is EntryDecision.RequireMath -> {
-                val minsLeft = (decision.remainingCooldownSeconds + 59) / 60
-                val title = if (decision.isCooldownReentry) {
-                    "冷却期内再次打开（剩约 $minsLeft 分钟）"
-                } else {
-                    "约定时间已用完"
+            is EntryDecision.RequireChallenge -> {
+                val (title, subtitle) = when {
+                    decision.isLateNight -> {
+                        val win = PrefsManager.formatLateNightWindow(this)
+                        "熬夜硬核时段已生效（$win）" to "深夜已取消免费时长，请通过挑战或早点休息"
+                    }
+                    decision.isCooldownReentry -> {
+                        val minsLeft = (decision.remainingCooldownSeconds + 59) / 60
+                        val srcName = decision.cooldownSourcePkg?.let {
+                            if (it != pkg) AppInfoHelper.getAppLabel(this, it) else null
+                        }
+                        val sub = if (srcName != null) {
+                            "「$srcName」刚刚触发了共享冷却池，切换应用同样需要冷静挑战"
+                        } else {
+                            "刚刷完不久，先冷静通过挑战再决定要不要继续"
+                        }
+                        "共享冷却期中（剩约 $minsLeft 分钟）" to sub
+                    }
+                    else -> {
+                        "约定时间已用完" to "还想继续刷？先通过下面的清醒挑战"
+                    }
                 }
-                val subtitle = if (decision.isCooldownReentry) {
-                    "刚刷完不久，先冷静算一题再决定"
-                } else {
-                    "还想继续刷？先算对下面这道题"
-                }
-                showMathGate(
+                showChallengeGate(
                     pkg = pkg,
                     level = decision.nextLevel,
                     title = title,
-                    subtitle = subtitle
+                    subtitle = subtitle,
+                    customRewardMinutes = null
                 )
             }
         }
@@ -206,68 +218,113 @@ class GuardAccessibilityService : AccessibilityService() {
         val appIcon = AppInfoHelper.getAppIcon(this, pkg)
         overlayTargetPkg = pkg
 
+        val config = ContractConfig(
+            shuffleOptions = PrefsManager.isShuffleContractOptions(this),
+            calmLockEnabled = PrefsManager.isCalmLockEnabled(this),
+            foldLongOptions = PrefsManager.isFoldLongOptions(this),
+            selfReminder = PrefsManager.getSelfReminder(this),
+            intentTagEnabled = PrefsManager.isIntentTagEnabled(this)
+        )
+
         overlayController.showContractOverlay(
             appName = appName,
             appIcon = appIcon,
+            config = config,
             onSelectFreeMinutes = { mins ->
                 overlayTargetPkg = null
                 GuardStateManager.startContract(pkg, mins)
                 startTicking(pkg)
             },
-            onSelectLongMinutes = { mins ->
-                // 20-minute contract requires solving 1 quick warmup problem upfront
-                val hardcore = PrefsManager.isHardcoreTwoDigit(this)
-                overlayController.showMathOverlay(
-                    appName = appName,
-                    titleText = "申请 $mins 分钟长时体验",
-                    subtitleText = "先做一道清醒题作为入场券",
+            onSelectChallengeMinutes = { mins ->
+                showChallengeGate(
+                    pkg = pkg,
                     level = 0,
-                    hardcoreTwoDigit = hardcore,
-                    totalQuestions = 1,
-                    rewardMinutes = mins,
-                    onSolved = {
-                        overlayTargetPkg = null
-                        GuardStateManager.startContract(pkg, mins)
-                        startTicking(pkg)
-                    },
-                    onLeave = {
-                        overlayTargetPkg = null
-                        goHomeSafely()
-                    }
+                    title = "申请 $mins 分钟使用时长",
+                    subtitle = "先完成一道清醒挑战作为入场券",
+                    customRewardMinutes = mins
                 )
             },
             onLeave = {
                 overlayTargetPkg = null
+                StatsManager.recordVoluntaryLeave(this)
                 goHomeSafely()
             }
         )
     }
 
-    private fun showMathGate(pkg: String, level: Int, title: String, subtitle: String) {
+    private fun showChallengeGate(
+        pkg: String,
+        level: Int,
+        title: String,
+        subtitle: String,
+        customRewardMinutes: Int?
+    ) {
         val appName = AppInfoHelper.getAppLabel(this, pkg)
-        val hardcore = PrefsManager.isHardcoreTwoDigit(this)
-        val totalQ = MathGenerator.questionsRequiredForLevel(level)
-        val rewardMins = MathGenerator.extensionMinutesForLevel(level)
+        val mode = PrefsManager.getChallengeMode(this)
+        val rewardMins = customRewardMinutes ?: MathGenerator.extensionMinutesForLevel(level)
         overlayTargetPkg = pkg
 
-        overlayController.showMathOverlay(
-            appName = appName,
-            titleText = title,
-            subtitleText = subtitle,
-            level = level,
-            hardcoreTwoDigit = hardcore,
-            totalQuestions = totalQ,
-            rewardMinutes = rewardMins,
-            onSolved = {
-                overlayTargetPkg = null
-                GuardStateManager.grantMathExtension(pkg, level)
-                startTicking(pkg)
-            },
-            onLeave = {
-                overlayTargetPkg = null
-                goHomeSafely()
+        val resolvedMode = when (mode) {
+            ChallengeMode.MIXED -> if (Random.nextBoolean()) ChallengeMode.MATH else ChallengeMode.FLASHCARD
+            else -> mode
+        }
+
+        val onSolvedAction = {
+            overlayTargetPkg = null
+            if (customRewardMinutes != null && level <= 0) {
+                GuardStateManager.startContract(pkg, customRewardMinutes)
+            } else {
+                GuardStateManager.grantChallengeExtension(pkg, level, customRewardMinutes)
             }
-        )
+            startTicking(pkg)
+        }
+
+        val onLeaveAction = {
+            overlayTargetPkg = null
+            StatsManager.recordChallengeDeterred(this)
+            goHomeSafely()
+        }
+
+        when (resolvedMode) {
+            ChallengeMode.FLASHCARD -> {
+                val totalQ = MathGenerator.flashcardQuestionsRequiredForLevel(level)
+                overlayController.showFlashcardOverlay(
+                    appName = appName,
+                    titleText = title,
+                    subtitleText = subtitle,
+                    totalQuestions = totalQ,
+                    rewardMinutes = rewardMins,
+                    onSolved = onSolvedAction,
+                    onLeave = onLeaveAction
+                )
+            }
+            ChallengeMode.BREATH -> {
+                overlayController.showBreathOverlay(
+                    appName = appName,
+                    titleText = title,
+                    subtitleText = subtitle,
+                    rewardMinutes = rewardMins,
+                    onSolved = onSolvedAction,
+                    onLeave = onLeaveAction
+                )
+            }
+            else -> {
+                val hardcore = PrefsManager.isHardcoreTwoDigit(this) ||
+                    PrefsManager.isLateNightHardcoreNow(this)
+                val totalQ = MathGenerator.mathQuestionsRequiredForLevel(level)
+                overlayController.showMathOverlay(
+                    appName = appName,
+                    titleText = title,
+                    subtitleText = subtitle,
+                    level = level,
+                    hardcoreTwoDigit = hardcore,
+                    totalQuestions = totalQ,
+                    rewardMinutes = rewardMins,
+                    onSolved = onSolvedAction,
+                    onLeave = onLeaveAction
+                )
+            }
+        }
     }
 
     private fun startTicking(pkg: String) {

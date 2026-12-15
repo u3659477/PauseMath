@@ -20,13 +20,6 @@ object MathGenerator {
         return value
     }
 
-    /**
-     * level = 0: entry down-payment for 20-min contract
-     * level = 1: first timeout extension
-     * level = 2: second timeout extension (2-digit x 2-digit)
-     * level = 3: third timeout extension (harder 2-digit x 2-digit)
-     * level >= 4: fourth+ extension (hard 2-digit x 2-digit, 2 questions required)
-     */
     fun generate(level: Int, hardcoreTwoDigit: Boolean): MathProblem {
         if (hardcoreTwoDigit) {
             return when {
@@ -43,7 +36,7 @@ object MathGenerator {
                 else -> {
                     val a = randomNonRound(36, 98)
                     val b = randomNonRound(36, 98)
-                    MathProblem("$a × $b = ?", a * b, "硬核 Lv.${level} · 高难乘法")
+                    MathProblem("$a × $b = ?", a * b, "硬核 Lv.$level · 高难乘法")
                 }
             }
         }
@@ -72,7 +65,7 @@ object MathGenerator {
             else -> {
                 val a = randomNonRound(43, 98)
                 val b = randomNonRound(43, 98)
-                MathProblem("$a × $b = ?", a * b, "Lv.${level} · 连续高难挑战")
+                MathProblem("$a × $b = ?", a * b, "Lv.$level · 连续高难挑战")
             }
         }
     }
@@ -84,8 +77,15 @@ object MathGenerator {
         else -> 1
     }
 
-    fun questionsRequiredForLevel(level: Int): Int = when {
+    fun mathQuestionsRequiredForLevel(level: Int): Int = when {
         level >= 4 -> 2
         else -> 1
+    }
+
+    fun flashcardQuestionsRequiredForLevel(level: Int): Int = when {
+        level <= 0 -> 2
+        level == 1 -> 2
+        level == 2 -> 3
+        else -> 4
     }
 }
