@@ -6,7 +6,8 @@ import java.util.concurrent.ConcurrentHashMap
 data class AppSession(
     var remainingMs: Long = 0L,
     var chosenMinutes: Int = 0,
-    var lastActiveElapsedMs: Long = 0L
+    var lastActiveElapsedMs: Long = 0L,
+    var lastTickElapsedMs: Long = 0L
 )
 
 sealed class EntryDecision {
@@ -24,6 +25,7 @@ sealed class EntryDecision {
 
 sealed class TickResult {
     data object Running : TickResult()
+    data object NoSession : TickResult()
     data class Warning(val secondsLeft: Int) : TickResult()
     data class TimedOut(val chosenMinutes: Int, val nextLevel: Int) : TickResult()
 }
@@ -62,6 +64,7 @@ object GuardStateManager {
             val awayMs = now - existing.lastActiveElapsedMs
             if (awayMs < cooldownMs) {
                 existing.lastActiveElapsedMs = now
+                existing.lastTickElapsedMs = now
                 lastAnyMonitoredActiveMs = now
                 return EntryDecision.AllowContinue(existing.remainingMs)
             } else {
@@ -111,7 +114,8 @@ object GuardStateManager {
         sessions[pkg] = AppSession(
             remainingMs = minutes * 60_000L,
             chosenMinutes = minutes,
-            lastActiveElapsedMs = now
+            lastActiveElapsedMs = now,
+            lastTickElapsedMs = now
         )
         lastAnyMonitoredActiveMs = now
     }
@@ -124,17 +128,22 @@ object GuardStateManager {
         sessions[pkg] = AppSession(
             remainingMs = extMinutes * 60_000L,
             chosenMinutes = extMinutes,
-            lastActiveElapsedMs = now
+            lastActiveElapsedMs = now,
+            lastTickElapsedMs = now
         )
         lastAnyMonitoredActiveMs = now
     }
 
     @Synchronized
-    fun tickActive(pkg: String, deltaMs: Long, cooldownMinutes: Int): TickResult {
+    fun tickActive(pkg: String, cooldownMinutes: Int): TickResult {
         val now = SystemClock.elapsedRealtime()
-        val s = sessions[pkg] ?: return TickResult.Running
+        val s = sessions[pkg] ?: return TickResult.NoSession
+
+        val rawDelta = if (s.lastTickElapsedMs > 0L) (now - s.lastTickElapsedMs) else 1000L
+        val deltaMs = rawDelta.coerceIn(0L, 15_000L)
 
         s.remainingMs = (s.remainingMs - deltaMs).coerceAtLeast(0L)
+        s.lastTickElapsedMs = now
         s.lastActiveElapsedMs = now
         lastAnyMonitoredActiveMs = now
 
@@ -160,7 +169,29 @@ object GuardStateManager {
     @Synchronized
     fun onAppPaused(pkg: String) {
         val now = SystemClock.elapsedRealtime()
-        sessions[pkg]?.let { it.lastActiveElapsedMs = now }
+        sessions[pkg]?.let {
+            it.lastActiveElapsedMs = now
+            it.lastTickElapsedMs = 0L
+        }
         lastAnyMonitoredActiveMs = now
+    }
+
+    @Synchronized
+    fun getLiveStatusText(): String {
+        val now = SystemClock.elapsedRealtime()
+        if (now < globalCooldownEndsAtElapsedMs) {
+            val leftSec = ((globalCooldownEndsAtElapsedMs - now) / 1000L).toInt().coerceAtLeast(1)
+            val m = leftSec / 60
+            val s = leftSec % 60
+            return "共享冷却期生效中（剩 ${m} 分 ${s} 秒 · 当前难度 Lv.${globalStreakLevel + 1}）"
+        }
+        val activeEntry = sessions.entries.firstOrNull { it.value.remainingMs > 0L }
+        if (activeEntry != null) {
+            val leftSec = ((activeEntry.value.remainingMs + 999L) / 1000L).toInt()
+            val m = leftSec / 60
+            val s = leftSec % 60
+            return "有进行中的时长契约（剩 ${m} 分 ${s} 秒）"
+        }
+        return "待机监听中 · 打开黑名单应用即触发"
     }
 }

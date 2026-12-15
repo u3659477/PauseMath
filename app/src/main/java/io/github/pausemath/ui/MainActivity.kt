@@ -54,6 +54,7 @@ import io.github.pausemath.data.FlashcardRepository
 import io.github.pausemath.data.InstalledApp
 import io.github.pausemath.data.PrefsManager
 import io.github.pausemath.data.StatsManager
+import io.github.pausemath.engine.GuardStateManager
 import io.github.pausemath.service.ContractConfig
 import io.github.pausemath.service.GuardAccessibilityService
 import io.github.pausemath.service.OverlayController
@@ -146,7 +147,7 @@ fun PauseMathApp() {
                 title = {
                     Text(
                         text = when (selectedTab) {
-                            0 -> "算了再刷 · v0.2"
+                            0 -> "算了再刷 · v0.2.1"
                             1 -> "戒断清单 (${monitoredSet.size})"
                             2 -> "挑战模式与词库"
                             else -> "规则与防手滑桌面"
@@ -243,6 +244,7 @@ private fun DashboardTab(
     val ready = accessibilityOk && overlayOk
     val isLateNight = PrefsManager.isLateNightHardcoreNow(context)
     val lateWindow = PrefsManager.formatLateNightWindow(context)
+    val liveStatus = GuardStateManager.getLiveStatusText()
 
     Column(
         modifier = Modifier
@@ -291,8 +293,16 @@ private fun DashboardTab(
                         color = Color(0xFFCBD5E1),
                         fontSize = 13.sp
                     )
-                    if (isLateNight && ready) {
+                    if (ready) {
                         Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = liveStatus,
+                            color = Color(0xFF4DD0E1),
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (isLateNight && ready) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "当前处于熬夜硬核时段：已自动取消免费时长",
                             color = Color(0xFFFFB74D),
@@ -1203,7 +1213,7 @@ private fun SettingsAndLauncherTab(
         }
 
         Text(
-            text = "PauseMath v0.2.0 · 纯离线运行 · 零网络权限 · MIT 开源协议",
+            text = "PauseMath v0.2.1 · 纯离线运行 · 零网络权限 · MIT 开源协议",
             color = Color(0xFF64748B),
             fontSize = 12.sp,
             modifier = Modifier

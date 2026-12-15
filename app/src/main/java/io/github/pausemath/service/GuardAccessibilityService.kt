@@ -1,6 +1,7 @@
 package io.github.pausemath.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import io.github.pausemath.data.AppInfoHelper
@@ -30,6 +32,12 @@ class GuardAccessibilityService : AccessibilityService() {
             private set
     }
 
+    private sealed class ForegroundState {
+        data class MonitoredVisible(val pkg: String) : ForegroundState()
+        data class OtherAppVisible(val pkg: String) : ForegroundState()
+        data object Ambiguous : ForegroundState()
+    }
+
     private lateinit var overlayController: OverlayController
     private val handler = Handler(Looper.getMainLooper())
 
@@ -38,37 +46,134 @@ class GuardAccessibilityService : AccessibilityService() {
     private var leavingUntilElapsedMs: Long = 0L
     private var imePackages: Set<String> = emptySet()
 
-    private val tickRunnable = object : Runnable {
+    private var watchdogRunning: Boolean = false
+    private var nonMonitoredStreak: Int = 0
+    private var ambiguousStreak: Int = 0
+
+    private val watchdogRunnable = object : Runnable {
         override fun run() {
-            val pkg = activeMonitoredPkg ?: return
-            if (!isScreenInteractive()) {
-                GuardStateManager.onAppPaused(pkg)
-                overlayController.hideWarningPill()
+            if (!isRunning) {
+                watchdogRunning = false
                 return
             }
-            if (overlayController.isMainOverlayShowing) {
+            if (!isScreenInteractive()) {
+                watchdogRunning = false
+                pauseActiveSession()
                 return
             }
 
-            val cooldownMins = PrefsManager.getCooldownMinutes(this@GuardAccessibilityService)
-            when (val result = GuardStateManager.tickActive(pkg, 1000L, cooldownMins)) {
-                is TickResult.Running -> {
-                    overlayController.hideWarningPill()
-                    handler.postDelayed(this, 1000L)
+            // Keep watchdog alive continuously while screen is interactive
+            handler.postDelayed(this, 1000L)
+
+            if (isDeviceLocked()) {
+                pauseActiveSession()
+                return
+            }
+
+            if (SystemClock.elapsedRealtime() < leavingUntilElapsedMs) {
+                return
+            }
+
+            val monitored = PrefsManager.getMonitoredPackages(this@GuardAccessibilityService)
+            if (monitored.isEmpty()) {
+                pauseActiveSession()
+                if (overlayController.isMainOverlayShowing) {
+                    overlayController.dismissAll()
+                    overlayTargetPkg = null
                 }
-                is TickResult.Warning -> {
-                    overlayController.showWarningPill(result.secondsLeft)
-                    handler.postDelayed(this, 1000L)
+                return
+            }
+
+            when (val fg = detectForeground(monitored)) {
+                is ForegroundState.MonitoredVisible -> {
+                    nonMonitoredStreak = 0
+                    ambiguousStreak = 0
+                    val pkg = fg.pkg
+
+                    if (overlayController.isMainOverlayShowing) {
+                        if (overlayTargetPkg != pkg) {
+                            handleMonitoredForeground(pkg)
+                        }
+                    } else {
+                        if (activeMonitoredPkg == pkg) {
+                            val cooldownMins = PrefsManager.getCooldownMinutes(this@GuardAccessibilityService)
+                            when (val tick = GuardStateManager.tickActive(pkg, cooldownMins)) {
+                                is TickResult.Running -> {
+                                    overlayController.hideWarningPill()
+                                }
+                                is TickResult.Warning -> {
+                                    overlayController.showWarningPill(tick.secondsLeft)
+                                }
+                                is TickResult.TimedOut -> {
+                                    activeMonitoredPkg = null
+                                    overlayController.hideWarningPill()
+                                    showChallengeGate(
+                                        pkg = pkg,
+                                        level = tick.nextLevel,
+                                        title = "约定的 ${tick.chosenMinutes} 分钟已到",
+                                        subtitle = "已触发全戒断区共享冷却，还想续刷请先通过挑战",
+                                        customRewardMinutes = null
+                                    )
+                                }
+                                is TickResult.NoSession -> {
+                                    activeMonitoredPkg = null
+                                    handleMonitoredForeground(pkg)
+                                }
+                            }
+                        } else {
+                            // User entered or unlocked straight back into a monitored app
+                            handleMonitoredForeground(pkg)
+                        }
+                    }
                 }
-                is TickResult.TimedOut -> {
-                    overlayController.hideWarningPill()
-                    showChallengeGate(
-                        pkg = pkg,
-                        level = result.nextLevel,
-                        title = "约定的 ${result.chosenMinutes} 分钟已到",
-                        subtitle = "已触发全戒断区共享冷却，还想续刷请先通过挑战",
-                        customRewardMinutes = null
-                    )
+
+                is ForegroundState.OtherAppVisible -> {
+                    ambiguousStreak = 0
+                    nonMonitoredStreak++
+                    // Wait 2 consecutive checks so transient popups or overlay transitions never kill active timers
+                    if (nonMonitoredStreak >= 2) {
+                        pauseActiveSession()
+                        if (overlayController.isMainOverlayShowing) {
+                            overlayController.dismissAll()
+                            overlayTargetPkg = null
+                        }
+                    }
+                }
+
+                is ForegroundState.Ambiguous -> {
+                    nonMonitoredStreak = 0
+                    // If our fullscreen overlay is showing, keep it firmly on screen
+                    if (overlayController.isMainOverlayShowing) {
+                        return
+                    }
+                    // If user is actively in a monitored app and a toast/sidebar briefly took focus, keep ticking up to 5s
+                    val currentActive = activeMonitoredPkg
+                    if (currentActive != null) {
+                        ambiguousStreak++
+                        if (ambiguousStreak <= 5) {
+                            val cooldownMins = PrefsManager.getCooldownMinutes(this@GuardAccessibilityService)
+                            when (val tick = GuardStateManager.tickActive(currentActive, cooldownMins)) {
+                                is TickResult.Running -> overlayController.hideWarningPill()
+                                is TickResult.Warning -> overlayController.showWarningPill(tick.secondsLeft)
+                                is TickResult.TimedOut -> {
+                                    activeMonitoredPkg = null
+                                    overlayController.hideWarningPill()
+                                    showChallengeGate(
+                                        pkg = currentActive,
+                                        level = tick.nextLevel,
+                                        title = "约定的 ${tick.chosenMinutes} 分钟已到",
+                                        subtitle = "已触发全戒断区共享冷却，还想续刷请先通过挑战",
+                                        customRewardMinutes = null
+                                    )
+                                }
+                                is TickResult.NoSession -> {
+                                    activeMonitoredPkg = null
+                                }
+                            }
+                        } else {
+                            pauseActiveSession()
+                        }
+                    }
                 }
             }
         }
@@ -78,12 +183,23 @@ class GuardAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    stopTickingAndPause()
-                    overlayController.dismissAll()
+                    stopWatchdog()
+                    pauseActiveSession()
+                    if (::overlayController.isInitialized) {
+                        overlayController.dismissAll()
+                    }
                     overlayTargetPkg = null
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    nonMonitoredStreak = 0
+                    ambiguousStreak = 0
+                    ensureWatchdogRunning(delayMs = 500L)
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     PrefsManager.bumpShuffleSeed(this@GuardAccessibilityService)
+                    nonMonitoredStreak = 0
+                    ambiguousStreak = 0
+                    ensureWatchdogRunning(delayMs = 300L)
                 }
             }
         }
@@ -97,6 +213,7 @@ class GuardAccessibilityService : AccessibilityService() {
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(
@@ -105,12 +222,17 @@ class GuardAccessibilityService : AccessibilityService() {
             filter,
             ContextCompat.RECEIVER_EXPORTED
         )
+
+        if (isScreenInteractive()) {
+            ensureWatchdogRunning(delayMs = 500L)
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
-        stopTickingAndPause()
+        stopWatchdog()
+        pauseActiveSession()
         if (::overlayController.isInitialized) {
             overlayController.dismissAll()
         }
@@ -121,41 +243,109 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        stopTickingAndPause()
+        pauseActiveSession()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event == null) return
         if (!isScreenInteractive()) return
 
-        val rawPkg = rootInActiveWindow?.packageName?.toString()
-            ?: event.packageName?.toString()
+        // Always make sure the 1s watchdog is alive whenever any accessibility event arrives
+        ensureWatchdogRunning(delayMs = 1000L)
+
+        if (isDeviceLocked()) return
+        if (SystemClock.elapsedRealtime() < leavingUntilElapsedMs) return
+
+        val rawPkg = event.packageName?.toString()
+            ?: rootInActiveWindow?.packageName?.toString()
             ?: return
 
         if (rawPkg == packageName) return
-        if (rawPkg == "com.android.systemui") return
+        if (rawPkg == "com.android.systemui" || rawPkg == "android") return
         if (imePackages.contains(rawPkg)) return
+
+        // Never obstruct emergency dialer or system Settings
         if (AppInfoHelper.isProtectedSystemPackage(rawPkg)) {
-            if (activeMonitoredPkg != null || overlayController.isMainOverlayShowing) {
-                stopTickingAndPause()
+            pauseActiveSession()
+            if (overlayController.isMainOverlayShowing) {
                 overlayController.dismissAll()
                 overlayTargetPkg = null
             }
             return
         }
 
-        if (SystemClock.elapsedRealtime() < leavingUntilElapsedMs) return
-
         val monitored = PrefsManager.getMonitoredPackages(this)
         if (monitored.contains(rawPkg)) {
+            nonMonitoredStreak = 0
+            ambiguousStreak = 0
             handleMonitoredForeground(rawPkg)
-        } else {
-            if (activeMonitoredPkg != null || overlayController.isMainOverlayShowing) {
-                stopTickingAndPause()
+        } else if (overlayController.isMainOverlayShowing) {
+            // If user swiped Home or switched away to a real non-monitored app while overlay is up, dismiss responsively
+            val fg = detectForeground(monitored)
+            if (fg is ForegroundState.OtherAppVisible) {
+                pauseActiveSession()
                 overlayController.dismissAll()
                 overlayTargetPkg = null
             }
         }
+    }
+
+    private fun detectForeground(monitored: Set<String>): ForegroundState {
+        // 1. Inspect all interactive application windows (defeats split-screen & ignores system HUD/toasts)
+        val appPackages = LinkedHashSet<String>()
+        try {
+            val winList = windows
+            if (winList != null) {
+                for (w in winList) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val root = try {
+                        w.root
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val pkg = root?.packageName?.toString()
+                    if (!pkg.isNullOrBlank() &&
+                        pkg != packageName &&
+                        pkg != "com.android.systemui" &&
+                        pkg != "android" &&
+                        !imePackages.contains(pkg)
+                    ) {
+                        appPackages.add(pkg)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        for (pkg in appPackages) {
+            if (monitored.contains(pkg)) {
+                return ForegroundState.MonitoredVisible(pkg)
+            }
+        }
+        if (appPackages.isNotEmpty()) {
+            return ForegroundState.OtherAppVisible(appPackages.first())
+        }
+
+        // 2. Fallback to rootInActiveWindow
+        val rootPkg = try {
+            rootInActiveWindow?.packageName?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        if (!rootPkg.isNullOrBlank() &&
+            rootPkg != packageName &&
+            rootPkg != "com.android.systemui" &&
+            rootPkg != "android" &&
+            !imePackages.contains(rootPkg)
+        ) {
+            return if (monitored.contains(rootPkg)) {
+                ForegroundState.MonitoredVisible(rootPkg)
+            } else {
+                ForegroundState.OtherAppVisible(rootPkg)
+            }
+        }
+
+        return ForegroundState.Ambiguous
     }
 
     private fun handleMonitoredForeground(pkg: String) {
@@ -166,7 +356,10 @@ class GuardAccessibilityService : AccessibilityService() {
             return
         }
 
-        stopTickingAndPause()
+        // Pause any previous monitored app if switching directly between two monitored apps
+        if (activeMonitoredPkg != null && activeMonitoredPkg != pkg) {
+            pauseActiveSession()
+        }
 
         val cooldownMins = PrefsManager.getCooldownMinutes(this)
         val lateNight = PrefsManager.isLateNightHardcoreNow(this)
@@ -175,7 +368,8 @@ class GuardAccessibilityService : AccessibilityService() {
             is EntryDecision.AllowContinue -> {
                 overlayController.dismissMainOverlay()
                 overlayTargetPkg = null
-                startTicking(pkg)
+                activeMonitoredPkg = pkg
+                ensureWatchdogRunning(delayMs = 1000L)
             }
             is EntryDecision.AskContract -> {
                 showContractGate(pkg)
@@ -232,8 +426,11 @@ class GuardAccessibilityService : AccessibilityService() {
             config = config,
             onSelectFreeMinutes = { mins ->
                 overlayTargetPkg = null
+                nonMonitoredStreak = 0
+                ambiguousStreak = 0
                 GuardStateManager.startContract(pkg, mins)
-                startTicking(pkg)
+                activeMonitoredPkg = pkg
+                ensureWatchdogRunning(delayMs = 1000L)
             },
             onSelectChallengeMinutes = { mins ->
                 showChallengeGate(
@@ -271,12 +468,15 @@ class GuardAccessibilityService : AccessibilityService() {
 
         val onSolvedAction = {
             overlayTargetPkg = null
+            nonMonitoredStreak = 0
+            ambiguousStreak = 0
             if (customRewardMinutes != null && level <= 0) {
                 GuardStateManager.startContract(pkg, customRewardMinutes)
             } else {
                 GuardStateManager.grantChallengeExtension(pkg, level, customRewardMinutes)
             }
-            startTicking(pkg)
+            activeMonitoredPkg = pkg
+            ensureWatchdogRunning(delayMs = 1000L)
         }
 
         val onLeaveAction = {
@@ -327,14 +527,21 @@ class GuardAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun startTicking(pkg: String) {
-        activeMonitoredPkg = pkg
-        handler.removeCallbacks(tickRunnable)
-        handler.postDelayed(tickRunnable, 1000L)
+    private fun ensureWatchdogRunning(delayMs: Long = 1000L) {
+        if (!isRunning) return
+        if (!watchdogRunning) {
+            watchdogRunning = true
+            handler.removeCallbacks(watchdogRunnable)
+            handler.postDelayed(watchdogRunnable, delayMs)
+        }
     }
 
-    private fun stopTickingAndPause() {
-        handler.removeCallbacks(tickRunnable)
+    private fun stopWatchdog() {
+        watchdogRunning = false
+        handler.removeCallbacks(watchdogRunnable)
+    }
+
+    private fun pauseActiveSession() {
         activeMonitoredPkg?.let { GuardStateManager.onAppPaused(it) }
         activeMonitoredPkg = null
         if (::overlayController.isInitialized) {
@@ -344,13 +551,22 @@ class GuardAccessibilityService : AccessibilityService() {
 
     private fun goHomeSafely() {
         leavingUntilElapsedMs = SystemClock.elapsedRealtime() + 1500L
-        stopTickingAndPause()
+        pauseActiveSession()
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
     private fun isScreenInteractive(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         return pm.isInteractive
+    }
+
+    private fun isDeviceLocked(): Boolean {
+        return try {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            km.isKeyguardLocked
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun refreshImePackages() {
