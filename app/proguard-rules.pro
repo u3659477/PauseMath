@@ -1,0 +1,1 @@
+# PauseMath ProGuard rules
