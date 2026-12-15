@@ -1,0 +1,70 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-unpack source zip if present
+        run: |
+          if [ -f "PauseMath-v0.1.0.zip" ]; then
+            unzip -o PauseMath-v0.1.0.zip -x ".github/*"
+            rm -f PauseMath-v0.1.0.zip
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Initialize PauseMath v0.1.0 source code"
+              git push
+            fi
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Android APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/PauseMath-v0.1.0-android.apk
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PauseMath-APK
+          path: dist/PauseMath-v0.1.0-android.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            TAG_NAME="v0.1.0"
+          fi
+          gh release delete "$TAG_NAME" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG_NAME" dist/PauseMath-v0.1.0-android.apk \
+            --title "PauseMath $TAG_NAME" \
+            --notes "算了再刷 (PauseMath) Android 安装包。纯离线运行，零网络权限。包含：打开前自选时长契约 + 超时/冷却期动态数学题拦截 + 可选防手滑随机去色桌面。"
