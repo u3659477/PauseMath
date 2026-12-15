@@ -249,8 +249,7 @@ class OverlayController(private val context: Context) {
         })
 
         val subView = TextView(context).apply {
-            text = "$subtitleText
-算对后可继续使用「$appName」$rewardMinutes 分钟"
+            text = "$subtitleText\n算对后可继续使用「$appName」$rewardMinutes 分钟"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER

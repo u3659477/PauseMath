@@ -337,10 +337,8 @@ private fun DashboardTab(
                 Text("三段防沉迷机制", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "① 进门定契约：打开黑名单应用前先选本次刷多久（2/5/10分钟免费进，20分钟需先算1题）
-" +
-                        "② 超时算数学题：到点弹出自带键盘的数学题（防粘贴防切计算器），越刷题越难、可续时间越短
-" +
+                    text = "① 进门定契约：打开黑名单应用前先选本次刷多久（2/5/10分钟免费进，20分钟需先算1题）\n" +
+                        "② 超时算数学题：到点弹出自带键盘的数学题（防粘贴防切计算器），越刷题越难、可续时间越短\n" +
                         "③ 防手滑桌面（可选）：在「规则/桌面」中开启，每次解锁自动打乱戒断应用位置并去色",
                     color = Color(0xFF94A3B8),
                     fontSize = 13.sp,

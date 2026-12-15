@@ -251,8 +251,7 @@ fun ShuffledLauncherScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "还没有添加戒断应用
-请到「算了再刷」的戒断清单中勾选想控制的 App",
+                            text = "还没有添加戒断应用\n请到「算了再刷」的戒断清单中勾选想控制的 App",
                             color = Color(0xFF94A3B8),
                             fontSize = 14.sp,
                             textAlign = TextAlign.Center
